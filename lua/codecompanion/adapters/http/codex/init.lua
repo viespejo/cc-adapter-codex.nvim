@@ -109,7 +109,7 @@ end
 ---@param messages table[]
 ---@return table input items
 ---@return string|nil system instructions
-local function transform_messages(messages)
+local function transform_messages(self, messages)
   -- Collect system messages as instructions
   local instructions = vim
     .iter(messages)
@@ -161,6 +161,33 @@ local function transform_messages(messages)
             arguments = tool_call["function"].arguments or "{}",
           })
         end
+      elseif m._meta and m._meta.tag == "image" and (m.context and m.context.mimetype) then
+        -- image message
+        if self.opts and self.opts.vision then
+          local next_msg = messages[i + 1]
+          local combined_content = {
+            {
+              type = "input_image",
+              image_url = string.format("data:%s;base64,%s", m.context.mimetype, m.content),
+            },
+          }
+
+          -- If next message is also from user with text content, combine them
+          if next_msg and next_msg.role == m.role and type(next_msg.content) == "string" then
+            table.insert(combined_content, {
+              type = "input_text",
+              text = next_msg.content,
+            })
+            i = i + 1 -- Skip the next message since we've combined it
+          end
+
+          table.insert(input, {
+            role = m.role,
+            content = combined_content,
+          })
+        else
+          log:warn("Vision is not enabled for this adapter, skipping image message.")
+        end
       elseif m.content and m.content ~= "" then
         local role = m.role == "user" and "user" or "assistant"
         local content_type = role == "user" and "input_text" or "output_text"
@@ -206,7 +233,7 @@ return {
   opts = {
     tools = true,
     stream = true,
-    vision = false,
+    vision = true,
   },
   features = {
     text = true,
@@ -253,6 +280,17 @@ return {
           return false
         end
 
+        local model_opts = resolve_model_opts(self)
+
+        self.opts.vision = false
+
+        if model_opts and model_opts.opts then
+          self.opts = vim.tbl_deep_extend("force", self.opts, model_opts.opts)
+
+          if model_opts.opts.has_vision then
+            self.opts.vision = true
+          end
+        end
         return true
       end,
       ---@param self CodeCompanion.HTTPAdapter
@@ -306,7 +344,7 @@ return {
       ---@param messages table
       ---@return table
       build_messages = function(self, messages)
-        local input, system_instruction = transform_messages(messages)
+        local input, system_instruction = transform_messages(self, messages)
         return {
           instructions = system_instruction,
           input = input,
@@ -457,7 +495,7 @@ return {
       choices = {
         ["gpt-5.4"] = {
           formatted_name = "GPT 5.4",
-          opts = { can_reason = true, supports_xhigh = true, supports_none = true },
+          opts = { can_reason = true, supports_xhigh = true, supports_none = true, has_vision = true },
         },
         ["gpt-5.3-codex"] = {
           formatted_name = "GPT 5.3 Codex",
@@ -465,7 +503,7 @@ return {
         },
         ["gpt-5.2"] = {
           formatted_name = "GPT 5.2",
-          opts = { can_reason = true, supports_xhigh = true, supports_none = true },
+          opts = { can_reason = true, supports_xhigh = true, supports_none = true, has_vision = true },
         },
         ["gpt-5.2-codex"] = {
           formatted_name = "GPT 5.2 Codex",
