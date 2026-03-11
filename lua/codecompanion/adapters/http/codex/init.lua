@@ -2,6 +2,7 @@ local adapter_utils = require("codecompanion.utils.adapters")
 local auth = require("codecompanion.adapters.http.codex.auth")
 local constants = require("codecompanion.adapters.http.codex.constants")
 local log = require("codecompanion.utils.log")
+local tool_utils = require("codecompanion.utils.tool_transformers")
 
 -- Command to force login
 vim.api.nvim_create_user_command("CodeCompanionCodexAuth", function(opts)
@@ -68,41 +69,34 @@ end
 -- =============================================================================
 
 ---Provides the schemas of the tools available to the LLM
+---@param self CodeCompanion.HTTPAdapter
 ---@param tools table<string, table>
 ---@return table|nil
-local function transform_tools(tools)
+local function transform_tools(self, tools)
   if not tools or vim.tbl_isempty(tools) then
     return nil
   end
 
-  local tool_list = {}
+  local transformed = {}
 
-  for _, group in pairs(tools) do
-    for _, tool in pairs(group) do
-      local name = tool.name
-      local description = tool.description
-      local parameters = tool.parameters
-
-      if tool["function"] then
-        name = tool["function"].name
-        description = tool["function"].description
-        parameters = tool["function"].parameters
+  for _, tool in pairs(tools) do
+    for _, schema in pairs(tool) do
+      if schema._meta and schema._meta.adapter_tool then
+        if self.available_tools[schema.name] then
+          self.available_tools[schema.name].callback(self, transformed)
+        end
+      else
+        table.insert(
+          transformed,
+          tool_utils.transform_schema_if_needed(schema, {
+            strict_mode = true,
+          })
+        )
       end
-
-      table.insert(tool_list, {
-        type = "function",
-        name = name,
-        description = description,
-        parameters = parameters,
-      })
     end
   end
 
-  if #tool_list == 0 then
-    return nil
-  end
-
-  return tool_list
+  return #transformed > 0 and transformed or nil
 end
 
 ---Transform CodeCompanion messages to the OpenAI Responses API input format
@@ -250,7 +244,19 @@ return {
     ["Content-Type"] = "application/json",
     ["Accept"] = "text/event-stream",
   }),
-
+  available_tools = {
+    ["web_search"] = {
+      description = "Allow models to search the web for the latest information before generating a response.",
+      enabled = true,
+      ---@param self CodeCompanion.HTTPAdapter.OpenAIResponses
+      ---@param tools table The transformed tools table
+      callback = function(self, tools)
+        table.insert(tools, {
+          type = "web_search",
+        })
+      end,
+    },
+  },
   handlers = {
     resolve = function(self)
       local token_file = constants.get_token_path(self.opts.profile)
@@ -354,7 +360,7 @@ return {
       ---@param tools table<string, table>
       ---@return table|nil
       build_tools = function(self, tools)
-        local tools_list = transform_tools(tools)
+        local tools_list = transform_tools(self, tools)
         if not tools_list then
           return nil
         end
